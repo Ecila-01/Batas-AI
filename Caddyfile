@@ -1,0 +1,4 @@
+batas.wifraim.dev {
+    encode zstd gzip
+    reverse_proxy batas-api:5000
+}
