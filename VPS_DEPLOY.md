@@ -8,14 +8,23 @@ In Porkbun, create an `A` record with host `batas`, answer `15.235.252.254`, and
 
 ## 2. Move the code to the VPS
 
-Commit and push these deployment files from the local checkout first. Docker and Compose are already installed on the VPS. Then clone the repository using your existing GitHub authentication:
+Commit and push these deployment files from the local checkout first. Docker and Compose are already installed on the VPS. This repository is private, so create a dedicated read-only GitHub deploy key for this VPS:
 
 ```bash
-git clone https://github.com/Ecila-01/Batas-AI.git ~/batas-ai
+mkdir -p ~/.ssh
+chmod 700 ~/.ssh
+ssh-keygen -t ed25519 -f ~/.ssh/batas_ai_deploy -C "batas-ai-vps" -N ""
+cat ~/.ssh/batas_ai_deploy.pub
+```
+
+Add the public key in GitHub repository Settings > Deploy keys > Add deploy key, leaving Allow write access unchecked. Never share or upload the file without `.pub`. Then clone using that key:
+
+```bash
+GIT_SSH_COMMAND='ssh -i ~/.ssh/batas_ai_deploy -o IdentitiesOnly=yes' git clone git@github.com:Ecila-01/Batas-AI.git ~/batas-ai
 cd ~/batas-ai
 ```
 
-If `~/batas-ai` already exists, use `git pull` in that directory. A private repository needs authenticated GitHub access; never put a token in the clone URL.
+If `~/batas-ai` already exists, use the same `GIT_SSH_COMMAND` prefix with `git pull` in that directory. The first SSH connection may ask you to verify GitHub's host fingerprint.
 
 ## 3. Set backend variables
 
@@ -75,6 +84,6 @@ Set the frontend project's Vercel Production environment variable `VITE_API_URL=
 
 ```bash
 cd ~/batas-ai
-git pull
+GIT_SSH_COMMAND='ssh -i ~/.ssh/batas_ai_deploy -o IdentitiesOnly=yes' git pull
 docker compose up -d --build
 ```

@@ -30,8 +30,8 @@ COLLECTION_NAME = "Batas"
 #   1. OpenRouter / DeepSeek V3   (core)
 #   2. GitHub Models / GPT-5-mini
 #   3. Groq / Llama 3.3 70B
-#   4. Gemini 2.0 Flash
-GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-2.0-flash")
+#   4. Gemini 3.8 Flash
+GEMINI_MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.3-70b-versatile")
 OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "deepseek/deepseek-chat-v3-0324:free")
 GITHUB_MODEL = os.getenv("GITHUB_MODEL", "openai/gpt-5-mini")
@@ -277,7 +277,8 @@ Answer:"""
         return {"answer": final_answer, "sources": sources, "model": model_used}
 
     except Exception as e:
-        return {"answer": f"Error processing request: {str(e)}", "sources": []}
+        print(f"[batas] chat request failed: {type(e).__name__}: {e}", file=sys.stderr)
+        return {"answer": "The answer service is temporarily unavailable. Please try again later.", "sources": []}
 
 
 # ── CLI entry point (for local testing) ──────────────────────────────────────
