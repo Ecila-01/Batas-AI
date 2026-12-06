@@ -4,7 +4,7 @@ import remarkGfm from 'remark-gfm';
 import './App.css';
 
 /* ------------------------------------------------------------------ *
- * Icons (inline, stroke-based — no icon dependency)
+ * Icons (inline, stroke-based, no icon dependency)
  * ------------------------------------------------------------------ */
 const Icon = {
   scale: (p) => (
@@ -138,7 +138,7 @@ function MarkdownMessage({ text, sources, onOpenSource }) {
         <button
           type="button"
           className={`cite-marker${source ? '' : ' cite-marker-dead'}`}
-          title={source ? `${source.title}${source.page ? ` — page ${source.page}` : ''}` : `Reference ${n}`}
+          title={source ? `${source.title}${source.page ? `, page ${source.page}` : ''}` : `Reference ${n}`}
           onClick={() => source && onOpenSource(source)}
         >
           {n}
@@ -175,7 +175,7 @@ const EXAMPLE_PROMPTS = [
 
 const GREETING = {
   sender: 'ai',
-  text: "Hello — I'm **Batas**, your ordinance research assistant. Ask me anything about the local laws and ordinances loaded into my library, and I'll answer with citations you can open and verify.",
+  text: "Hello! I'm **Batas**, your ordinance research assistant. Ask me anything about the local laws and ordinances loaded into my library, and I'll answer with citations you can open and verify.",
   citations: [],
 };
 
@@ -321,7 +321,7 @@ function App() {
       if (res.ok) {
         setMessages((prev) => [...prev, {
           sender: 'ai',
-          text: `Successfully indexed **${file.name}**. It's now part of my active library — ask me anything about it.`,
+          text: `Successfully indexed **${file.name}**. It's now part of my active library. Ask me anything about it.`,
           citations: [],
         }]);
       } else {
@@ -485,7 +485,7 @@ function App() {
             <input
               ref={inputRef}
               type="text"
-              placeholder={isReady ? 'Ask about an ordinance…' : 'Batas is initializing — one moment…'}
+              placeholder={isReady ? 'Ask about an ordinance…' : 'Batas is initializing. One moment…'}
               value={input}
               onChange={(e) => setInput(e.target.value)}
               disabled={isLoading || !isReady}
@@ -509,7 +509,7 @@ function App() {
 }
 
 /* ------------------------------------------------------------------ *
- * Source reader — master/detail panel (desktop) / sheet (mobile)
+ * Source reader: master/detail panel (desktop) / sheet (mobile)
  * ------------------------------------------------------------------ */
 function SourcePanel({ source, onClose }) {
   const pdfSrc = source.url ? `${source.url}${source.page ? `#page=${source.page}` : ''}` : null;
