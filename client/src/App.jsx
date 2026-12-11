@@ -306,11 +306,15 @@ function App() {
     if (!file) return;
     const formData = new FormData();
     formData.append('file', file);
+    const uploadId = crypto.randomUUID();
+    const updateUpload = (text) => setMessages((prev) => prev.map((message) => (
+      message.uploadId === uploadId ? { ...message, text } : message
+    )));
 
     setMessages((prev) => [
       ...prev,
       { sender: 'user', text: `Uploaded document: ${file.name}` },
-      { sender: 'ai', text: `Analyzing **${file.name}**… indexing the legal text, one moment.`, citations: [] },
+      { sender: 'ai', uploadId, text: `Uploading **${file.name}**.`, citations: [] },
     ]);
     setIsLoading(true);
     setSidebarOpen(false);
@@ -319,11 +323,47 @@ function App() {
       const res = await fetch(`${API_URL}/api/upload`, { method: 'POST', body: formData });
       const data = await res.json();
       if (res.ok) {
-        setMessages((prev) => [...prev, {
-          sender: 'ai',
-          text: `Successfully indexed **${file.name}**. It's now part of my active library. Ask me anything about it.`,
-          citations: [],
-        }]);
+        updateUpload(`Uploaded **${file.name}**. Waiting for indexing. Large PDFs can take several minutes.`);
+        if (!data.job_id) {
+          updateUpload(`Uploaded **${file.name}**. Processing has started, but completion cannot be confirmed by this server.`);
+          return;
+        }
+        const deadline = Date.now() + 45 * 60 * 1000;
+        let failures = 0;
+        while (Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 3000));
+          let status;
+          try {
+            const check = await fetch(`${API_URL}/api/ingest/${data.job_id}`, {
+              signal: AbortSignal.timeout(15000),
+            });
+            if (!check.ok) {
+              if (check.status === 404) break;
+              throw new Error('Status check failed');
+            }
+            status = await check.json();
+            failures = 0;
+          } catch {
+            failures += 1;
+            if (failures >= 3) break;
+            continue;
+          }
+          if (status.status === 'completed') {
+            updateUpload(`Successfully indexed **${file.name}** (${status.completed_chunks} text chunks). You can now ask questions about it.`);
+            return;
+          }
+          if (status.status === 'failed') {
+            updateUpload(`Could not finish indexing **${file.name}**. ${status.error || 'Contact the administrator to retry processing.'}`);
+            return;
+          }
+          const progress = status.total_chunks
+            ? ` Indexed ${status.completed_chunks} of ${status.total_chunks} text chunks.`
+            : ' Extracting text and preparing the document.';
+          updateUpload(status.status === 'queued'
+            ? `**${file.name}** is queued for indexing.`
+            : `Processing **${file.name}**.${progress}`);
+        }
+        updateUpload(`**${file.name}** was uploaded, but indexing completion could not be confirmed. It may still be processing. Check with the administrator before uploading it again.`);
       } else {
         setMessages((prev) => [...prev, { sender: 'ai', text: `Error: ${data.error}`, citations: [] }]);
       }

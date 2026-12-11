@@ -4,10 +4,7 @@ const cors = require('cors');
 const path = require('path');
 const mongoose = require('mongoose');
 
-// CLOUDINARY STORAGE IMPORTS
-const cloudinary = require('cloudinary').v2;
-const { CloudinaryStorage } = require('multer-storage-cloudinary');
-const multer = require('multer');
+const { receivePdf, servePdf, publicUrl, localizeSources } = require('./document-storage');
 
 const app = express();
 let isSystemInitializing = true;
@@ -21,7 +18,7 @@ const allowedOrigins = [
     'http://localhost:5173'
 ];
 
-app.use(cors({ 
+app.use(cors({
     origin: function (origin, callback) {
         // Allow requests with no origin (like mobile apps or curl) or if it's in our allowed list
         if (!origin || allowedOrigins.indexOf(origin) !== -1) {
@@ -51,40 +48,9 @@ const chatSchema = new mongoose.Schema({
 const Chat = mongoose.model('Chat', chatSchema);
 
 // ==========================================
-// 2. CLOUDINARY & MULTER CONFIGURATION
+// 2. DOCUMENT STORAGE
 // ==========================================
-cloudinary.config({
-    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-    api_key: process.env.CLOUDINARY_API_KEY,
-    api_secret: process.env.CLOUDINARY_API_SECRET
-});
-
-const storage = new CloudinaryStorage({
-    cloudinary: cloudinary,
-    params: {
-        folder: 'Batas',
-        format: async (req, file) => 'pdf',
-        public_id: (req, file) => {
-            const cleanName = file.originalname
-                .replace(/\.pdf$/i, '')
-                .replace(/\s+/g, '_')
-                .replace(/[^a-zA-Z0-9_\-]/g, '')
-            return cleanName;
-        },
-        resource_type: 'raw'
-    },
-});
-
-const upload = multer({
-    storage: storage,
-    fileFilter: (req, file, cb) => {
-        if (file.mimetype === 'application/pdf') {
-            cb(null, true);
-        } else {
-            cb(new Error('Only PDF files are allowed!'), false);
-        }
-    }
-});
+app.get('/api/documents/:filename', servePdf);
 
 // ==========================================
 // 3. HELPER: Poll Python service until ready
@@ -125,32 +91,53 @@ app.get('/api/ping', (req, res) => {
     res.status(200).send("pong");
 });
 
-// Production Cloudinary Upload Route
-app.post('/api/upload', upload.single('file'), async (req, res) => {
-    if (!req.file) {
-        return res.status(400).json({ error: "No file uploaded or invalid file type." });
-    }
-
-    const cloudinaryUrl = req.file.path;
-    console.log(`\n☁️ File securely hosted on Cloudinary: ${cloudinaryUrl}`);
-    console.log("⚙️ Triggering AI Data Ingestion via Python service...");
-
+// Store the PDF before submitting it for background ingestion.
+app.post('/api/upload', receivePdf, async (req, res) => {
+    const url = publicUrl(req.file.filename);
     try {
-        // Fire and forget — Python service handles ingestion in background
-        fetch(`${AI_SERVICE_URL}/ingest`, {
+        const response = await fetch(AI_SERVICE_URL + '/ingest', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ url: cloudinaryUrl })
-        }).catch(err => console.error('❌ Ingest request failed:', err));
-
+            body: JSON.stringify({
+                url,
+                local_filename: req.file.filename,
+                source_name: req.file.originalname,
+            }),
+            signal: AbortSignal.timeout(15000),
+        });
+        if (!response.ok) throw new Error('Ingestion service rejected the request.');
+        const ingestion = await response.json();
         res.json({
-            message: "File uploaded and AI brain updated successfully!",
+            message: 'PDF uploaded. Processing has started.',
             filename: req.file.originalname,
-            url: cloudinaryUrl
+            url,
+            job_id: ingestion.job_id,
         });
     } catch (error) {
-        console.error('❌ Upload error:', error);
-        res.status(500).json({ error: "Failed to trigger ingestion." });
+        console.error('Ingestion submission failed:', error.message);
+        res.status(502).json({
+            error: 'The PDF was saved, but processing could not be confirmed. Contact the administrator before uploading it again.',
+            url,
+        });
+    }
+});
+
+app.get('/api/ingest/:jobId', async (req, res) => {
+    const { jobId } = req.params;
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(jobId)) {
+        return res.status(400).json({ error: 'Invalid processing reference.' });
+    }
+    try {
+        const response = await fetch(`${AI_SERVICE_URL}/ingest/${jobId}`, {
+            signal: AbortSignal.timeout(10000),
+        });
+        const data = await response.json();
+        if (!response.ok) {
+            return res.status(response.status).json({ error: data.detail || 'Processing status is unavailable.' });
+        }
+        res.json(data);
+    } catch {
+        res.status(502).json({ error: 'Cannot check processing status. The PDF may still be processing.' });
     }
 });
 
@@ -159,7 +146,7 @@ app.get('/api/history/:sessionId', async (req, res) => {
     try {
         const { sessionId } = req.params;
         const history = await Chat.find({ sessionId: sessionId }).sort({ createdAt: 1 });
-        res.json(history);
+        res.json(history.map(chat => ({ ...chat.toObject(), sources: localizeSources(chat.sources) })));
     } catch (error) {
         console.error("❌ Error fetching history:", error);
         res.status(500).json({ error: "Failed to load history" });

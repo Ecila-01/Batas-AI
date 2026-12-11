@@ -5,6 +5,16 @@ services:
       dockerfile: Dockerfile
     env_file:
       - ./ai_service/.env
+    environment:
+      DOCUMENTS_DIR: /app/documents
+      PUBLIC_API_URL: ${BATAS_PUBLIC_API_URL:-https://batas.wifraim.dev}
+    volumes:
+      - type: bind
+        source: ${BATAS_DOCUMENTS_PATH:-/srv/batas-storage/pdfs/data}
+        target: /app/documents
+        read_only: true
+        bind:
+          create_host_path: false
     restart: unless-stopped
     expose:
       - "8000"
@@ -29,6 +39,14 @@ services:
       NODE_ENV: production
       PORT: "5000"
       AI_SERVICE_URL: http://ai-service:8000
+      DOCUMENTS_DIR: /app/documents
+      PUBLIC_API_URL: ${BATAS_PUBLIC_API_URL:-https://batas.wifraim.dev}
+    volumes:
+      - type: bind
+        source: ${BATAS_DOCUMENTS_PATH:-/srv/batas-storage/pdfs/data}
+        target: /app/documents
+        bind:
+          create_host_path: false
     restart: unless-stopped
     expose:
       - "5000"

@@ -1,8 +1,10 @@
 import os
 import requests
 import argparse
-import cloudinary
-import cloudinary.api
+from pathlib import Path
+import tempfile
+from urllib.parse import unquote, urlparse
+from document_storage import document_path, document_url
 from dotenv import load_dotenv
 from langchain_google_genai import GoogleGenerativeAIEmbeddings
 from langchain_community.document_loaders import PyMuPDFLoader
@@ -19,6 +21,8 @@ import io
 import gc
 import re
 import time
+import hashlib
+from indexing import index_chunks
 
 load_dotenv()
 
@@ -68,13 +72,6 @@ if sys.platform == 'win32':
     pytesseract.pytesseract.tesseract_cmd = r'C:\Program Files\Tesseract-OCR\tesseract.exe'
 else:
     pytesseract.pytesseract.tesseract_cmd = '/usr/bin/tesseract'
-
-cloudinary.config(
-    cloud_name=os.getenv("CLOUDINARY_CLOUD_NAME"),
-    api_key=os.getenv("CLOUDINARY_API_KEY"),
-    api_secret=os.getenv("CLOUDINARY_API_SECRET"),
-    secure=True
-)
 
 embeddings = GoogleGenerativeAIEmbeddings(
     model="gemini-embedding-2",
@@ -144,24 +141,30 @@ def process_and_split_pdf(file_path):
 
     return chunks
 
-def add_single_document(url):
+def add_single_document(url, local_filename=None, source_name=None, progress=None):
     """Triggered by Node.js when a new file is uploaded. Appends to existing collection."""
-    print(f"🚀 Single file upload detected! Downloading from Cloudinary...")
-    temp_pdf_path = "temp_single_upload.pdf"
+    print(f"Processing uploaded document: {source_name or local_filename or url}", flush=True)
+    temp_pdf_path = None
 
     try:
-        response = requests.get(url)
-        with open(temp_pdf_path, 'wb') as f:
-            f.write(response.content)
+        if local_filename:
+            file_path = document_path(local_filename)
+            url = document_url(local_filename)
+        else:
+            response = requests.get(url, timeout=60)
+            response.raise_for_status()
+            with tempfile.NamedTemporaryFile(suffix='.pdf', delete=False) as stream:
+                temp_pdf_path = stream.name
+                stream.write(response.content)
+            file_path = temp_pdf_path
 
-        new_chunks = process_and_split_pdf(temp_pdf_path)
-        real_filename = url.split('/')[-1]
+        new_chunks = process_and_split_pdf(str(file_path))
+        real_filename = source_name or unquote(urlparse(url).path.split('/')[-1])
         new_chunks = [c for c in new_chunks if c.page_content.strip()]
         for chunk in new_chunks:
             tag_chunk_metadata(chunk, real_filename, url)
         if not new_chunks:
-            print("⚠️ No usable text extracted from document. Aborting.")
-            return
+            raise ValueError("No usable text extracted from document.")
 
         client = get_qdrant_client()
         ensure_collection_exists(client)
@@ -172,21 +175,25 @@ def add_single_document(url):
             collection_name=COLLECTION_NAME,
             embedding=embeddings
         )
-        vectorstore.add_documents(new_chunks)
+        document_hash = hashlib.sha256(Path(file_path).read_bytes()).hexdigest()
+        index_chunks(vectorstore, new_chunks, document_hash, progress)
         print("✅ Success: Qdrant updated with new document chunks!")
+        return len(new_chunks)
 
     except Exception as e:
         print(f"❌ Failed to update Qdrant: {e}")
+        raise
     finally:
-        safe_remove(temp_pdf_path)
+        if temp_pdf_path:
+            safe_remove(temp_pdf_path)
 
 
 def run_master_sync(folder_name="Batas"):
     """
-    Startup sync: fetches all PDFs from Cloudinary and uploads them to Qdrant.
+    Startup sync: reads PDFs from local storage and uploads them to Qdrant.
     Safe to re-run — if the collection already has data, it skips re-ingestion.
     """
-    print(f"🔍 Searching Cloudinary folder: '{folder_name}'...")
+    print("Checking the local document index...")
 
     client = get_qdrant_client()
     ensure_collection_exists(client)
@@ -197,23 +204,11 @@ def run_master_sync(folder_name="Batas"):
         print(f"⚡ Qdrant already has {count} vectors. Skipping master sync — data is persistent!")
         return
 
-    pdf_urls = []
-    try:
-        response = cloudinary.api.resources(
-            type="upload",
-            resource_type="raw",
-            prefix=f"{folder_name}/",
-            max_results=500
-        )
-        for item in response.get('resources', []):
-            if item['secure_url'].lower().endswith('.pdf'):
-                pdf_urls.append(item['secure_url'])
-    except Exception as e:
-        print(f"❌ Error connecting to Cloudinary: {e}")
-        return
+    root = Path(os.getenv('DOCUMENTS_DIR', './documents'))
+    pdf_urls = [document_url(path.name) for path in sorted(root.glob('*.pdf'))]
 
     if not pdf_urls:
-        print("⚠️ No PDFs found in Cloudinary. Exiting.")
+        print("No PDFs found in local storage. Exiting.")
         return
 
     print(f"📚 Found {len(pdf_urls)} PDFs. Starting ingestion into Qdrant...")
@@ -228,20 +223,18 @@ def run_master_sync(folder_name="Batas"):
         print(f"⬇️ [{index + 1}/{len(pdf_urls)}] Downloading: {url.split('/')[-1]}")
         # Unique temp name per document so a lingering file handle can never make
         # one document clobber the next.
-        temp_pdf_path = f"temp_download_{index}.pdf"
+        temp_pdf_path = None
         try:
-            response = requests.get(url)
-            with open(temp_pdf_path, 'wb') as f:
-                f.write(response.content)
-
-            splits = process_and_split_pdf(temp_pdf_path)
-            real_filename = url.split('/')[-1]
+            real_filename = unquote(urlparse(url).path.split('/')[-1])
+            file_path = document_path(real_filename)
+            splits = process_and_split_pdf(str(file_path))
             splits = [s for s in splits if s.page_content.strip()]
             for chunk in splits:
                 tag_chunk_metadata(chunk, real_filename, url)
             if splits:
                 print(f"   💉 Uploading {len(splits)} chunks to Qdrant...")
-                vectorstore.add_documents(splits)
+                document_hash = hashlib.sha256(Path(file_path).read_bytes()).hexdigest()
+                index_chunks(vectorstore, splits, document_hash)
                 print(f"   ✅ Done!")
             else:
                 print(f"   ⚠️ No usable text extracted — skipped.")
@@ -252,7 +245,8 @@ def run_master_sync(folder_name="Batas"):
         except Exception as e:
             print(f"⚠️ Failed to process {url}. Error: {e}")
         finally:
-            safe_remove(temp_pdf_path)
+            if temp_pdf_path:
+                safe_remove(temp_pdf_path)
 
     final_count = client.count(collection_name=COLLECTION_NAME).count
     print(f"\n✅ SUCCESS: Master sync complete! Qdrant now has {final_count} vectors.")
@@ -272,12 +266,16 @@ def reset_collection():
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument('--url', type=str, help='Cloudinary URL for single file injection')
+    parser.add_argument('--url', type=str, help='PDF URL for single file ingestion')
+    parser.add_argument('--local-filename', help='Retry a saved PDF without uploading it again')
+    parser.add_argument('--source-name', help='Original display filename for a saved PDF')
     parser.add_argument('--reset', action='store_true',
-                        help='Delete the Qdrant collection, then re-ingest every PDF from Cloudinary')
+                        help='Delete the Qdrant collection, then re-ingest every local PDF')
     args = parser.parse_args()
 
-    if args.url:
+    if args.local_filename:
+        add_single_document(document_url(args.local_filename), args.local_filename, args.source_name)
+    elif args.url:
         add_single_document(args.url)
     elif args.reset:
         reset_collection()
